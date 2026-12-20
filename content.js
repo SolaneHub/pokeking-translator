@@ -46,14 +46,73 @@ async function initializePokekingTranslator() {
         return {}; // Should not be reached if retries are exhausted, but as a fallback
     }
     
+    function compileKeywordRegex(dict) {
+        const keys = Object.keys(dict)
+            .filter(k => k && /[\u4e00-\u9fff]/.test(k))
+            .sort((a, b) => b.length - a.length)
+            .map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+        if (keys.length === 0) {
+            return null;
+        }
+        return new RegExp(`(${keys.join("|")})`, "g");
+    }
+
+    function translateText(originalText) {
+        if (!keywordRegex || !originalText) {
+            return originalText;
+        }
+        keywordRegex.lastIndex = 0;
+        let replaced = originalText.replace(keywordRegex, match => {
+            const val = DICT[match];
+            return val !== undefined ? ` ${val} ` : match;
+        });
+        // Translate standalone Pokeking "ct"/"CT" without corrupting English words like Electivire.
+        replaced = replaced.replace(/(?<![a-zA-Z])ct(?![a-zA-Z])/gi, 'crit');
+        if (replaced === originalText) {
+            return originalText;
+        }
+        // Normalize full-width Chinese punctuation and spacing around replaced tokens
+        replaced = replaced
+            .replace(/【/g, '[')
+            .replace(/】/g, ']')
+            .replace(/（/g, '(')
+            .replace(/）/g, ')')
+            .replace(/：/g, ': ')
+            .replace(/，/g, ', ')
+            .replace(/\s+/g, ' ')
+            .replace(/\s+([,.;:!?)\]])/g, '$1')
+            .replace(/([(\[])\s+/g, '$1')
+            .replace(/\(\(+/g, '(')
+            .replace(/\)\)+/g, ')')
+            .trim();
+        return replaced;
+    }
+
     DICT = await getDictionaryWithRetry();
 
     if (Object.keys(DICT).length === 0) {
         console.warn("Pokeking Translator: Dictionary is empty or failed to load. Translation will not occur.");
     } else {
-        // Pre-compile regex for efficient keyword replacement ONLY if DICT is not empty
-        keywordRegex = new RegExp(`(${Object.keys(DICT).sort((a, b) => b.length - a.length).map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join("|")})`, "g");
-        console.log("Pokeking Translator: Keyword Regex compiled.");
+        keywordRegex = compileKeywordRegex(DICT);
+        console.log(`Pokeking Translator: Keyword Regex compiled (${Object.keys(DICT).length} entries).`);
+    }
+
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+        chrome.storage.onChanged.addListener((changes, areaName) => {
+            if (areaName === 'local' && changes.myDictionary && changes.myDictionary.newValue) {
+                DICT = changes.myDictionary.newValue;
+                keywordRegex = compileKeywordRegex(DICT);
+                if (!isShowingOriginal && document.body) {
+                    document.querySelectorAll(`.${POKEKING_TRANSLATED_CLASS}`).forEach(span => {
+                        const orig = span.dataset[POKEKING_ORIGINAL_DATA_ATTR] || '';
+                        const updated = translateText(orig);
+                        span.dataset[POKEKING_TRANSLATED_DATA_ATTR] = updated;
+                        span.textContent = updated;
+                    });
+                    replaceKeywords(getAllStaticTextElements());
+                }
+            }
+        });
     }
 
     // --- Helper Functions ---
@@ -126,20 +185,12 @@ async function initializePokekingTranslator() {
         let translationsMade = 0;
         nodes.forEach(node => {
             // Check if this node is already part of a translated wrapper
-            if (node.parentNode && node.parentNode.classList.contains(POKEKING_WRAPPER_CLASS)) {
+            if (node.parentElement && node.parentElement.closest(`.${POKEKING_WRAPPER_CLASS}`)) {
                 return; // Skip already translated nodes
             }
 
             const originalText = node.nodeValue;
-
-            // Only process if the text contains potential keywords
-            if (!keywordRegex.test(originalText)) {
-                return;
-            }
-
-            // Reset lastIndex for global regex in case it was used before
-            keywordRegex.lastIndex = 0;
-            const translatedText = originalText.replace(keywordRegex, match => DICT[match] || match);
+            const translatedText = translateText(originalText);
 
             if (translatedText === originalText) {
                 return; // No translation occurred for this node
@@ -269,7 +320,7 @@ async function initializePokekingTranslator() {
                 <label for="pokeking-team-used">Your Team (optional):</label>
                 <input type="text" id="pokeking-team-used" placeholder="e.g., wild taste">
 
-                <label for="pokeking-pokeking-code">Pokeking Code (optional):</label>Add commentMore actions
+                <label for="pokeking-pokeking-code">Pokeking Code (optional):</label>
                 <input type="text" id="pokeking-pokeking-code" placeholder="e.g., 8E8EBC6ECBC9DEE4FE9BFAEC97A05375">
 
                 <input type="hidden" id="pokeking-pokemon-region">

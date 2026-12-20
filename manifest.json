@@ -37,7 +37,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["dictionary.json", "injected_script.js"],
+      "resources": ["overrides.json", "injected_script.js"],
       "matches": ["<all_urls>"]
     }
   ],

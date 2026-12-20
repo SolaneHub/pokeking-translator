@@ -1,96 +1,97 @@
-importScripts('browser-polyfill.min.js'); 
-const DICTIONARY_URL = "https://compscimmo.github.io/pokeking-translator/dictionary.json"; // Your GitHub Pages URL
+importScripts('browser-polyfill.min.js');
+
+const DICTIONARY_URL = "https://compscimmo.github.io/pokeking-translator/dictionary.json";
 const DICTIONARY_STORAGE_KEY = "myDictionary";
-const UPDATE_INTERVAL_MINUTES = 60; // Update every hour
+const UPDATE_INTERVAL_MINUTES = 60;
+
+async function loadLocalOverrides() {
+    try {
+        const res = await fetch(chrome.runtime.getURL("overrides.json"));
+        if (!res.ok) {
+            return {};
+        }
+        return await res.json();
+    } catch (error) {
+        console.warn("Background: Failed to load local overrides.json:", error);
+        return {};
+    }
+}
 
 async function fetchAndUpdateDictionary() {
     console.log("Background: Attempting to fetch and update dictionary...");
+    const overrides = await loadLocalOverrides();
+    let remoteDict = {};
     try {
         const response = await fetch(DICTIONARY_URL);
         if (!response.ok) {
             throw new Error(`HTTP error! status: ${response.status}`);
         }
-        const dictionary = await response.json();
-
-        // Store the dictionary in local storage
-        await browser.storage.local.set({ [DICTIONARY_STORAGE_KEY]: dictionary });
-        console.log("Background: Dictionary updated from remote source and stored in local storage.");
-
-        // Optionally, store the last updated timestamp
-        await browser.storage.local.set({ lastDictionaryUpdate: Date.now() });
-
+        remoteDict = await response.json();
     } catch (error) {
-        console.error("Background: Failed to fetch or update dictionary:", error);
+        console.error("Background: Failed to fetch remote dictionary, using cached/overrides:", error);
+        const cached = await browser.storage.local.get(DICTIONARY_STORAGE_KEY);
+        remoteDict = cached[DICTIONARY_STORAGE_KEY] || {};
     }
+
+    // Local overrides always win so fixed Pokeking shorthand never reverts.
+    const merged = { ...remoteDict, ...overrides };
+    await browser.storage.local.set({
+        [DICTIONARY_STORAGE_KEY]: merged,
+        lastDictionaryUpdate: Date.now()
+    });
+    console.log(`Background: Dictionary saved (${Object.keys(merged).length} entries, ${Object.keys(overrides).length} overrides).`);
+    return merged;
 }
 
 async function getDictionary() {
-    console.log("Background: Retrieving dictionary from storage...");
     const result = await browser.storage.local.get(DICTIONARY_STORAGE_KEY);
-    const dictionary = result[DICTIONARY_STORAGE_KEY] || {};
-    if (Object.keys(dictionary).length === 0) {
-        console.warn("Background: Dictionary not found in local storage or is empty. This might be normal on first run, fetching now.");
-        // Attempt to fetch if not found, but don't block `getDictionary`'s return
-        fetchAndUpdateDictionary();
+    const cached = result[DICTIONARY_STORAGE_KEY] || {};
+    if (Object.keys(cached).length === 0) {
+        // Await initial fetch so first page load never receives an empty dictionary.
+        return await fetchAndUpdateDictionary();
     }
-    return dictionary; // Return an empty object if not found
+    const overrides = await loadLocalOverrides();
+    return { ...cached, ...overrides };
 }
 
-// --- New Context Menu Logic ---
-
-// Function to create the context menu item
 function createContextMenuItem() {
-    browser.contextMenus.create({
-        id: "pokekingReportError", // Unique ID for our menu item
-        title: "Pokeking Translator: Report Error/Mistranslation", // Text displayed in the menu
-        contexts: ["selection", "page"], // Show when text is selected or on the page generally
-        // Add a document URL pattern if you only want it on specific sites
-        // documentUrlPatterns: ["*://*.example.com/*"]
+    browser.contextMenus.removeAll(() => {
+        browser.contextMenus.create({
+            id: "pokekingReportError",
+            title: "Pokeking Translator: Report Error/Mistranslation",
+            contexts: ["selection", "page"],
+        });
     });
-    console.log("Background: Context menu item 'pokekingReportError' created.");
 }
 
-
-
-// --- Event Listeners for the Background Script ---
-
-// Run on extension installation/update
-browser.runtime.onInstalled.addListener(() => {
-    console.log("Background: Extension installed or updated. Fetching dictionary now.");
-    fetchAndUpdateDictionary();
-    createContextMenuItem(); // Create the context menu item on install
+browser.runtime.onInstalled.addListener(async () => {
+    await fetchAndUpdateDictionary();
+    createContextMenuItem();
 });
 
-// Periodically run the update function using browser.alarms
 browser.alarms.create('updateDictionary', { periodInMinutes: UPDATE_INTERVAL_MINUTES });
 
-browser.alarms.onAlarm.addListener((alarm) => {
+browser.alarms.onAlarm.addListener(async (alarm) => {
     if (alarm.name === 'updateDictionary') {
-        console.log("Background: Alarm triggered. Fetching dictionary.");
-        fetchAndUpdateDictionary();
+        await fetchAndUpdateDictionary();
     }
 });
 
-// Listen for messages from content scripts to provide the dictionary
 browser.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === "getDictionary") {
-        console.log("Background: Received 'getDictionary' request from content script. Sending dictionary.");
-        // We use getDictionary() here which also handles potential initial fetch if storage is empty
-        getDictionary().then(dict => {
+        (async () => {
+            const dict = await getDictionary();
             sendResponse({ dictionary: dict });
-        });
-        return true; // Indicates async response
+        })();
+        return true;
     }
 });
 
-// Listen for clicks on the context menu item
-browser.contextMenus.onClicked.addListener((info, tab) => { // Using browser.contextMenus
-    if (info.menuItemId === "pokekingReportError") {
-        console.log("Background: Context menu 'Report Error' clicked. Executing script.");
-        // Execute the script file in the content script's isolated world
-        browser.scripting.executeScript({ // Using browser.scripting
+browser.contextMenus.onClicked.addListener(async (info, tab) => {
+    if (info.menuItemId === "pokekingReportError" && tab?.id) {
+        await browser.scripting.executeScript({
             target: { tabId: tab.id },
-            files: ["get_selection_and_dispatch.js"] // <--- CORRECTED: Specify the file to inject
+            files: ["get_selection_and_dispatch.js"]
         });
     }
 });
