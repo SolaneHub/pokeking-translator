@@ -48,13 +48,13 @@ async function initializePokekingTranslator() {
     
     function compileKeywordRegex(dict) {
         const keys = Object.keys(dict)
-            .filter(k => k && /[\u4e00-\u9fff]/.test(k))
+            .filter(k => k && (/[\u4e00-\u9fff]/.test(k) || /\p{Extended_Pictographic}/u.test(k)))
             .sort((a, b) => b.length - a.length)
             .map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
         if (keys.length === 0) {
             return null;
         }
-        return new RegExp(`(${keys.join("|")})`, "g");
+        return new RegExp(`(${keys.join("|")})`, "gu");
     }
 
     function translateText(originalText) {
@@ -75,10 +75,14 @@ async function initializePokekingTranslator() {
         replaced = replaced
             .replace(/【/g, '[')
             .replace(/】/g, ']')
+            .replace(/〖/g, '[')
+            .replace(/〗/g, ']')
             .replace(/（/g, '(')
             .replace(/）/g, ')')
             .replace(/：/g, ': ')
             .replace(/，/g, ', ')
+            .replace(/。/g, '. ')
+            .replace(/、/g, ', ')
             .replace(/\s+/g, ' ')
             .replace(/\s+([,.;:!?)\]])/g, '$1')
             .replace(/([(\[])\s+/g, '$1')
@@ -86,6 +90,39 @@ async function initializePokekingTranslator() {
             .replace(/\)\)+/g, ')')
             .trim();
         return replaced;
+    }
+
+    const TRANSLATABLE_ATTRS = ['placeholder', 'title', 'aria-label'];
+
+    function translateAttributes(root = document.body) {
+        if (!keywordRegex || !root || root.nodeType !== Node.ELEMENT_NODE) {
+            return;
+        }
+        const elements = [root, ...root.querySelectorAll('[placeholder], [title], [aria-label]')];
+        for (const el of elements) {
+            if (el.closest(`#${CUSTOM_ALERT_ID}, #${POKEKING_ERROR_FORM_ID}, #${POKEKING_BUTTONS_CONTAINER_ID}`)) {
+                continue;
+            }
+            for (const attr of TRANSLATABLE_ATTRS) {
+                const origAttr = el.getAttribute(`data-pk-orig-${attr}`) ?? el.getAttribute(attr);
+                if (!origAttr) {
+                    continue;
+                }
+                if (isShowingOriginal) {
+                    if (el.hasAttribute(`data-pk-orig-${attr}`)) {
+                        el.setAttribute(attr, el.getAttribute(`data-pk-orig-${attr}`));
+                    }
+                    continue;
+                }
+                const translated = translateText(origAttr);
+                if (translated !== origAttr) {
+                    if (!el.hasAttribute(`data-pk-orig-${attr}`)) {
+                        el.setAttribute(`data-pk-orig-${attr}`, origAttr);
+                    }
+                    el.setAttribute(attr, translated);
+                }
+            }
+        }
     }
 
     DICT = await getDictionaryWithRetry();
@@ -110,6 +147,7 @@ async function initializePokekingTranslator() {
                         span.textContent = updated;
                     });
                     replaceKeywords(getAllStaticTextElements());
+                    translateAttributes(document.body);
                 }
             }
         });
@@ -231,6 +269,7 @@ async function initializePokekingTranslator() {
                 span.textContent = span.dataset[POKEKING_TRANSLATED_DATA_ATTR];
             }
         });
+        translateAttributes(document.body);
     }
 
     /**
@@ -590,6 +629,7 @@ async function initializePokekingTranslator() {
         console.log("Pokeking Translator: Running initial keyword replacement on full document.");
         // Process the entire document initially
         replaceKeywords(getAllStaticTextElements());
+        translateAttributes(document.body);
         addExtensionButtons(); // Ensure extension buttons are present after initial load
 
         const observer = new MutationObserver((mutations) => {
@@ -621,6 +661,9 @@ async function initializePokekingTranslator() {
                             }
                         }
 
+                        if (addedNode.nodeType === Node.ELEMENT_NODE) {
+                            translateAttributes(addedNode);
+                        }
                         // Get text nodes from added node and its subtree
                         const textNodesInAddedTree = getAllStaticTextElements(addedNode);
                         if (textNodesInAddedTree.length > 0) {
